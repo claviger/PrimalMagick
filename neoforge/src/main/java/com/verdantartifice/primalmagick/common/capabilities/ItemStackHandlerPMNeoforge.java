@@ -8,6 +8,7 @@ import net.minecraft.util.Util;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.TransferPreconditions;
 import net.neoforged.neoforge.transfer.item.ItemResource;
 import net.neoforged.neoforge.transfer.item.ItemStacksResourceHandler;
 import net.neoforged.neoforge.transfer.item.ItemUtil;
@@ -34,6 +35,7 @@ public class ItemStackHandlerPMNeoforge implements IItemHandlerPMNeoforge {
     protected final Optional<Function<Integer, Integer>> limitFuncOverride;
     protected final Optional<BiPredicate<Integer, ItemStack>> validityFuncOverride;
     protected final Optional<BiConsumer<Integer, ItemStack>> contentsChangedFuncOverride;
+    private ItemStackHandlerPMNeoforge externalView;
 
     public ItemStackHandlerPMNeoforge(int size, AbstractTilePM tile) {
         this.inner = new InnerHandler(size);
@@ -73,6 +75,33 @@ public class ItemStackHandlerPMNeoforge implements IItemHandlerPMNeoforge {
         this.limitFuncOverride = limit;
         this.validityFuncOverride = validity;
         this.contentsChangedFuncOverride = contentsChanged;
+    }
+
+    /**
+     * Creates a handler that shares the given handler's contents, owner and override functions.
+     */
+    protected ItemStackHandlerPMNeoforge(ItemStackHandlerPMNeoforge source) {
+        this.inner = source.inner;
+        this.tile = source.tile;
+        this.limitFuncOverride = source.limitFuncOverride;
+        this.validityFuncOverride = source.validityFuncOverride;
+        this.contentsChangedFuncOverride = source.contentsChangedFuncOverride;
+    }
+
+    /**
+     * Returns a view of this handler to expose to other blocks through the item capability. Insertions through the
+     * view are held to this handler's slot limit and item validity functions, so that automation can't fill output
+     * slots or overfill limited slots. The underlying stacks handler doesn't apply those functions itself, and the
+     * owning block entity relies on that to place items in slots that are closed to everyone else, such as a
+     * calcinator writing its output. The block entity and its menus should keep using this handler directly.
+     *
+     * @return a filtering view that shares this handler's contents
+     */
+    public ItemStackHandlerPMNeoforge externalView() {
+        if (this.externalView == null) {
+            this.externalView = new ExternalView(this);
+        }
+        return this.externalView;
     }
 
     @Override
@@ -220,7 +249,7 @@ public class ItemStackHandlerPMNeoforge implements IItemHandlerPMNeoforge {
 
     @Override
     public long getCapacityAsLong(int index, @NotNull ItemResource resource) {
-        return this.limitFuncOverride.map(f -> f.apply(index)).orElseGet(() -> inner.getCapacityAsInt(index, this.getResource(index)));
+        return this.limitFuncOverride.map(f -> f.apply(index)).orElseGet(() -> inner.getCapacityAsInt(index, resource));
     }
 
     @Override
@@ -276,6 +305,35 @@ public class ItemStackHandlerPMNeoforge implements IItemHandlerPMNeoforge {
         public IItemHandlerPM build() {
             return new ItemStackHandlerPMNeoforge(this.stacks, this.tile, this.limitFuncOverride,
                     this.validityFuncOverride, this.contentsChangedFuncOverride);
+        }
+    }
+
+    /**
+     * Filtering view returned by {@link #externalView()}. Every insertion path of the base class, including the
+     * legacy-style {@code insertItem} and {@code transact} methods, ends in the indexed {@code insert}, so filtering
+     * that one method is enough.
+     */
+    private static class ExternalView extends ItemStackHandlerPMNeoforge {
+        public ExternalView(ItemStackHandlerPMNeoforge source) {
+            super(source);
+        }
+
+        @Override
+        public int insert(int index, @NotNull ItemResource resource, int amount, @NotNull TransactionContext transaction) {
+            TransferPreconditions.checkNonEmptyNonNegative(resource, amount);
+            if (!this.isValid(index, resource)) {
+                return 0;
+            }
+            long room = this.getCapacityAsLong(index, resource) - this.getAmountAsLong(index);
+            if (room <= 0) {
+                return 0;
+            }
+            return super.insert(index, resource, (int)Math.min(amount, room), transaction);
+        }
+
+        @Override
+        public ItemStackHandlerPMNeoforge externalView() {
+            return this;
         }
     }
 

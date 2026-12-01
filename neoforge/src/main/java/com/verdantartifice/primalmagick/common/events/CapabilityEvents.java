@@ -54,7 +54,8 @@ public class CapabilityEvents {
 
     private static ResourceHandler<ItemResource> cast(final IItemHandlerPM handler) {
         if (handler instanceof ItemStackHandlerPMNeoforge nfHandler) {
-            return nfHandler;
+            // Expose the filtering view, so that automation is held to the handler's slot limits and item validity
+            return nfHandler.externalView();
         } else {
             return null;
         }
